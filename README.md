@@ -38,6 +38,7 @@ entry point.
 - [Other lamps in the room (satellites)](#other-lamps-in-the-room-satellites)
 - [Will it work on the 1st generation?](#will-it-work-on-the-1st-generation)
 - [Known limitations](#known-limitations)
+- [Related projects](#related-projects)
 - [Sources](#sources)
 - [License](#license)
 
@@ -426,7 +427,8 @@ If you try it, please report what you find.
 
 ## Known limitations
 
-- Tested on a single unit, with 1080p60 and 4K60 sources. The HDR10 conversion was measured with RGB output from
+- Tested by the author on a single unit, with 1080p60 and 4K60 sources; two other owners of the same model report
+  it working with derived firmware (see [Related projects](#related-projects)). The HDR10 conversion was measured with RGB output from
   a PC only; YCbCr HDR sources, HLG and Dolby Vision were not measured.
 - The picture is sampled from a 1080p analog signal with about 14 000 samples per frame, so very fine,
   high-contrast detail at the edge is noisy by nature; the temporal filter hides it at the cost of slower
@@ -439,6 +441,19 @@ If you try it, please report what you find.
   start about 2 s longer. Why the controller stalls is not established.
 - End-to-end latency was estimated from its parts (about 14 ms from the end of a frame to the strip), not
   measured from screen to LED.
+
+## Related projects
+
+Two projects by other people build on this one. They were not tested by the author of this repository.
+
+- **[vevsvevs/action-hdmi-syncbox](https://github.com/vevsvevs/action-hdmi-syncbox)** — a fork of the BK7238 component
+  that also works with the factory ESP32 firmware, so the box can be converted over Wi-Fi **without opening the case**.
+  The factory capture runs at 10–12 frames per second; with the ESP32 firmware from this repository the same BK7238
+  firmware gets 60. It adds UDP RAW input from HyperHDR / Hyperion, strip output through DMA with a timer-driven
+  render task, and scene-cut detection. It has no E1.31 satellites and no ESP32 console over Wi-Fi.
+- **[ZamBoyle/action-hdmi-syncbox-firmware-libre](https://github.com/ZamBoyle/action-hdmi-syncbox-firmware-libre)** —
+  an illustrated step-by-step guide for beginners (English and French) for that Wi-Fi route, with advice on mounting
+  the strip and an optional E1.31 output of the 16 × 16 picture.
 
 ## Sources
 

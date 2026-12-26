@@ -38,6 +38,7 @@ angielski odpowiednik.
 - [Inne lampy w pokoju (satelity)](#inne-lampy-w-pokoju-satelity)
 - [Czy zadziała na 1. generacji?](#czy-zadziała-na-1-generacji)
 - [Znane ograniczenia](#znane-ograniczenia)
+- [Projekty pokrewne](#projekty-pokrewne)
 - [Źródła](#źródła)
 - [Licencja](#licencja)
 
@@ -420,7 +421,8 @@ Jeśli spróbujesz, daj znać, co wyszło.
 
 ## Znane ograniczenia
 
-- Sprawdzone na jednym egzemplarzu, ze źródłami 1080p60 i 4K60. Konwersja HDR10 była mierzona tylko z wyjściem RGB
+- Sprawdzone przez autora na jednym egzemplarzu, ze źródłami 1080p60 i 4K60; dwie inne osoby z tym samym modelem
+  zgłaszają, że działa z firmware pochodnym (patrz [Projekty pokrewne](#projekty-pokrewne)). Konwersja HDR10 była mierzona tylko z wyjściem RGB
   z komputera; źródeł HDR nadających YCbCr, HLG i Dolby Vision nie mierzono.
 - Obraz jest próbkowany z analogowego sygnału 1080p, ok. 14 000 próbek na klatkę, więc bardzo drobne, kontrastowe
   detale przy krawędzi z natury szumią; filtr czasowy to ukrywa kosztem wolniejszej reakcji pojedynczych komórek.
@@ -432,6 +434,19 @@ Jeśli spróbujesz, daj znać, co wyszło.
   dłużej. Przyczyna zawieszania się kontrolera nie jest ustalona.
 - Opóźnienie całego toru jest oszacowane z części składowych (ok. 14 ms od końca klatki do taśmy), a nie
   zmierzone od ekranu do diody.
+
+## Projekty pokrewne
+
+Dwa projekty innych osób bazują na tym repozytorium. Autor tego repozytorium ich nie testował.
+
+- **[vevsvevs/action-hdmi-syncbox](https://github.com/vevsvevs/action-hdmi-syncbox)** — fork komponentu BK7238, który
+  działa także z fabrycznym firmware ESP32, więc box można przerobić przez Wi-Fi **bez otwierania obudowy**. Fabryczny
+  odczyt obrazu daje 10–12 klatek na sekundę; z firmware ESP32 z tego repozytorium ten sam firmware BK7238 dostaje 60.
+  Dodaje wejście UDP RAW z HyperHDR / Hyperion, zapis taśmy przez DMA z zadaniem renderującym na timerze i wykrywanie
+  cięć sceny. Nie ma satelitów E1.31 ani konsoli ESP32 przez Wi-Fi.
+- **[ZamBoyle/action-hdmi-syncbox-firmware-libre](https://github.com/ZamBoyle/action-hdmi-syncbox-firmware-libre)** —
+  ilustrowany poradnik krok po kroku dla początkujących (po angielsku i francusku) do tej ścieżki przez Wi-Fi,
+  z poradami o montażu taśmy i opcjonalnym wyjściem E1.31 obrazu 16 × 16.
 
 ## Źródła
 
