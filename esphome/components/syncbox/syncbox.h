@@ -17,6 +17,8 @@
 #include "esphome/components/light/addressable_light.h"
 #include "esphome/components/light/addressable_light_effect.h"
 #include "esphome/components/light/esp_color_view.h"
+
+#include "motion.h"
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
 #endif
@@ -297,6 +299,7 @@ class SyncBox : public Component {
  protected:
   void build_sequence_();
   void uart_send_(size_t k);
+  void update_ranges_();
   void process_frame_();
   void update_crop_(const uint8_t *lum_rows, const uint8_t *lum_cols, const uint8_t *lum_cols_mid);
   void push_black_();
@@ -333,6 +336,14 @@ class SyncBox : public Component {
   uint8_t start_corner_{0};
   bool clockwise_{true};
   std::vector<Segment> seq_;
+  uint8_t layout_gen_{0};  // changes with every rebuild of seq_
+  struct SectionRange {
+    uint8_t e[4];  // cells at the edge: xa, xb, ya, yb
+    uint8_t i[4];  // cells of the "centre" band
+    bool inner;
+  };
+  std::vector<SectionRange> ranges_;
+  uint8_t ranges_key_[12]{};
 
   // wideo
   bool video_enabled_{true};
@@ -581,9 +592,9 @@ class SyncBoxLight : public light::AddressableLight {
   uint32_t max_refresh_rate_{0};
   bool dither_{true};
   bool subframes_{false};
-  bool video_f_{false};            // bufor vid_f_ jest aktualny (tryb wideo)
-  std::vector<float> vid_f_;       // kolory wideo przed zaokragleniem
-  std::vector<float> dith_err_;    // blad zaokraglenia przenoszony do nastepnego zapisu
+  bool video_f_{false};            // bufor vid_q_ jest aktualny (tryb wideo)
+  std::vector<uint16_t> vid_q_;    // video colours before rounding, 1/256 of a level
+  std::vector<int8_t> dith_err_;   // rounding error carried to the next strip write, 1/4 of a level
 };
 
 // Efekt swiatla "Synchronizacja HDMI": dopoki jest aktywny, kolory sekcji pochodza z obrazu.

@@ -214,6 +214,7 @@ void SyncBox::build_sequence_() {
     for (uint8_t i = 0; i < this->sides_[side]; i++)
       ring.push_back(Segment{side, i});
   const int n = ring.size();
+  this->layout_gen_++;
   this->seq_.clear();
   if (n == 0)
     return;
@@ -1364,6 +1365,24 @@ void SyncBox::cell_range_(uint8_t side, uint8_t index, uint8_t &xa, uint8_t &xb,
   yb = y1;
 }
 
+// Picture cells of every section, recalculated only when the crop, the layout or a setting changes.
+void SyncBox::update_ranges_() {
+  const uint8_t key[] = {this->crop_.x0, this->crop_.x1, this->crop_.y0, this->crop_.y1, this->eff_w_, this->eff_h_,
+                         this->depth_, this->side_offset_[0], this->side_offset_[1], this->side_offset_[2],
+                         this->side_offset_[3], this->layout_gen_};
+  static_assert(sizeof(key) == sizeof(this->ranges_key_), "ranges_key_ size");
+  if (this->ranges_.size() == this->seq_.size() && memcmp(key, this->ranges_key_, sizeof(key)) == 0)
+    return;
+  memcpy(this->ranges_key_, key, sizeof(key));
+  this->ranges_.resize(this->seq_.size());
+  for (size_t s = 0; s < this->seq_.size(); s++) {
+    SectionRange &r = this->ranges_[s];
+    this->cell_range_(this->seq_[s].side, this->seq_[s].index, r.e[0], r.e[1], r.e[2], r.e[3]);
+    memcpy(r.i, r.e, sizeof(r.i));
+    r.inner = this->inner_range_(this->seq_[s].side, r.i[0], r.i[1], r.i[2], r.i[3]);
+  }
+}
+
 void SyncBox::process_frame_() {
   // Ramka z firmware ESP32 v10: 16 B naglowka ('S','B','G','2', szerokosc, wysokosc, ich negacje, licznik, suma bajtow pola,
   // 1, 5A A5 C3 3C), potem pole wierszami, reszta zera. Uklad pola moze sie zmieniac z klatki na klatke.
@@ -1447,9 +1466,10 @@ void SyncBox::process_frame_() {
   const float mix = this->inner_mix_, dim = this->inner_dim_;
   const bool mix_on = (mix > 0.0f || dim > 0.0f) && this->mix_v_.size() >= n && this->mix_d_.size() >= n;
   const float mix_att = std::min(1.0f, (float) this->frame_interval_us_ / MIX_TAU_US);
+  this->update_ranges_();
   for (size_t s = 0; s < n; s++) {
-    uint8_t xa, xb, ya, yb;
-    this->cell_range_(this->seq_[s].side, this->seq_[s].index, xa, xb, ya, yb);
+    const uint8_t xa = this->ranges_[s].e[0], xb = this->ranges_[s].e[1], ya = this->ranges_[s].e[2],
+                  yb = this->ranges_[s].e[3];
     uint32_t r = 0, g = 0, b = 0, cnt = 0;
     for (int y = ya; y <= yb; y++) {
       for (int x = xa; x <= xb; x++) {
@@ -1487,8 +1507,9 @@ void SyncBox::process_frame_() {
     // a slaby kolor krawedzi nie jest wycinany przez nasycenie mieszanki.
     if (mix_on) {
       float &vs = this->mix_v_[s];
-      uint8_t ixa = xa, ixb = xb, iya = ya, iyb = yb;
-      if (!this->inner_range_(this->seq_[s].side, ixa, ixb, iya, iyb)) {
+      const uint8_t ixa = this->ranges_[s].i[0], ixb = this->ranges_[s].i[1], iya = this->ranges_[s].i[2],
+                    iyb = this->ranges_[s].i[3];
+      if (!this->ranges_[s].inner) {
         vs = 0.0f;
       } else {
         uint32_t mr = 0, mg = 0, mb = 0;
@@ -1758,6 +1779,7 @@ void SyncBox::process_frame_() {}
 void SyncBox::log_stats_() {}
 void SyncBox::log_sections_line_() {}
 bool SyncBox::inner_range_(uint8_t, uint8_t &, uint8_t &, uint8_t &, uint8_t &) const { return false; }
+void SyncBox::update_ranges_() {}
 #endif
 
 // ------------------------------------------------------------- SyncBoxLight
@@ -1808,22 +1830,14 @@ void SyncBoxLight::write_state(light::LightState *state) {
   this->last_refresh_ = now;
   this->mark_shown_();
   const size_t n3 = (size_t) this->num_leds_ * 3;
-  if (this->video_f_ && this->dither_ && this->buf_ != nullptr && state != nullptr && this->vid_f_.size() >= n3 &&
+  if (this->video_f_ && this->dither_ && this->buf_ != nullptr && state != nullptr && this->vid_q_.size() >= n3 &&
       this->dith_err_.size() >= n3) {
     // Dithering w czasie: cel jest zaokraglany do 1/4 poziomu (gdy klatka idzie na tasme dwa razy w rownych odstepach; inaczej do 1/2),
     // a blad zaokraglenia do calego poziomu przechodzi na kolejny zapis. Najwolniejszy wzor ma wtedy ok. 30 Hz.
-    const float br = state->current_values.get_brightness() * state->current_values.get_state();
-    const float q = this->subframes_ ? 4.0f : 2.0f;
-    for (size_t i = 0; i < n3; i++) {
-      float v = this->vid_f_[i] * br;
-      v = v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v);
-      v = floorf(v * q + 0.5f) / q;
-      const float acc = v + this->dith_err_[i];
-      int o = (int) floorf(acc + 0.5f);
-      o = o < 0 ? 0 : (o > 255 ? 255 : o);
-      this->dith_err_[i] = acc - (float) o;
-      this->buf_[i] = (uint8_t) o;
-    }
+    // Whole numbers only: the BK7238 has no floating point unit and this runs up to 120 times a second.
+    const float br = clamp(state->current_values.get_brightness() * state->current_values.get_state(), 0.0f, 1.0f);
+    dither_frame(this->vid_q_.data(), this->dith_err_.data(), this->buf_, n3, (uint32_t) (br * 65536.0f + 0.5f),
+                 this->subframes_);
   }
   if (this->parent_ != nullptr && this->buf_ != nullptr)
     this->parent_->transmit(this->buf_, this->num_leds_, state != nullptr && state->current_values.is_on());
@@ -1833,14 +1847,18 @@ void SyncBoxLight::push_video_f(const float *rgb, const Color *colors, size_t n)
   if (!this->is_on())
     return;
   const size_t m = std::min<size_t>(n, this->num_leds_);
-  if (this->vid_f_.size() < (size_t) this->num_leds_ * 3) {
-    this->vid_f_.assign((size_t) this->num_leds_ * 3, 0.0f);
-    this->dith_err_.assign((size_t) this->num_leds_ * 3, 0.0f);
+  if (this->dither_) {
+    if (this->vid_q_.size() < (size_t) this->num_leds_ * 3) {
+      this->vid_q_.assign((size_t) this->num_leds_ * 3, 0);
+      this->dith_err_.assign((size_t) this->num_leds_ * 3, 0);
+    }
+    for (size_t i = 0; i < m * 3; i++)
+      this->vid_q_[i] = (uint16_t) (clamp(rgb[i], 0.0f, 255.0f) * 256.0f + 0.5f);
+    // write_state() fills the whole strip buffer from vid_q_
+  } else {
+    for (size_t i = 0; i < m; i++)
+      (*this)[i] = colors[i];
   }
-  for (size_t i = 0; i < m * 3; i++)
-    this->vid_f_[i] = rgb[i];
-  for (size_t i = 0; i < m; i++)
-    (*this)[i] = colors[i];
   this->video_f_ = true;
   if (this->state_parent_ != nullptr) {
     this->write_state(this->state_parent_);
