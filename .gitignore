@@ -24,3 +24,6 @@ __pycache__/
 .idea/
 tools/bench/podglad_esp.html
 tools/bench/*.csv
+
+# Tuya device keys / Klucze urzadzen Tuya
+tools/wall_lights/lamps.json

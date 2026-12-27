@@ -1,0 +1,9 @@
+{
+  "universe": 11,
+  "lamps": [
+    {"name": "left",  "edge": "left",  "ip": "192.168.1.71", "id": "DEVICE_ID", "key": "LOCAL_KEY", "version": 3.3,
+     "mode": "music", "brightness": 1.0, "max_rate": 15},
+    {"name": "right", "edge": "right", "ip": "192.168.1.72", "id": "DEVICE_ID", "key": "LOCAL_KEY", "version": 3.5,
+     "mode": "music", "brightness": 1.0, "max_rate": 15}
+  ]
+}
