@@ -35,6 +35,7 @@ entry point.
 - [HDMI drop-outs](#hdmi-drop-outs)
 - [HDR](#hdr)
 - [Calibration](#calibration)
+- [What this fork adds](#what-this-fork-adds)
 - [Other lamps in the room (satellites)](#other-lamps-in-the-room-satellites)
 - [Will it work on the 1st generation?](#will-it-work-on-the-1st-generation)
 - [Known limitations](#known-limitations)
@@ -381,7 +382,7 @@ The colour chain on the BK7238 is: mean of the edge cells (`depth`) → black/wh
 6. **Smoothing:** "Video: smoothing" (0 = none). The ESP32 already filters noise, so small values are enough.
 7. **Inner mix:** "Video: inner fill" (0–40 %) adds light from deeper in the picture when the edge is
    much darker than the interior.
-8. **Centre dimming:** "Video: dim on dark center" (0–100 %, off in the example config) is the
+8. **Centre dimming:** "Video: dim on dark center" (0–100 %, starts at 50 in the example config; 0 = off) is the
    opposite case: when the interior is darker than the edge, the section loses that share of the difference in
    brightness, keeping the edge colour. Use it if a bright, contrasty edge lights the strip up while the rest
    of the screen is dark; try a larger sampling depth first.
@@ -394,6 +395,38 @@ The colour chain on the BK7238 is: mean of the edge cells (`depth`) → black/wh
 
 Values used on the reference unit: gamma 2.6, saturation 1.2–1.8, smoothing 0.3, white balance 1.0 / 1.0 / 1.0,
 side offsets 1, inner mix 25 %. Sliders are stored in flash and survive updates.
+
+## What this fork adds
+
+Fixes: the strip gets no power until its first black frame is ready (no white flash at start), no blink after a short gap
+in the video, smoothed lamps no longer hang at an old colour, the ESP32 console port no longer stays occupied by a client
+that vanished, builds on ESPHome 2026.11 and newer.
+
+New settings, all on the web page and in Home Assistant:
+
+| Setting | What it does |
+|---|---|
+| "Mounting: TV size", "Mounting: top sections" | sections per side from the TV size in inches, or a number of your own |
+| "Mounting: strip starts on the other side" | for a strip that starts at the bottom left |
+| "Mounting: show edges" | colours every edge and marks the ends, for a minute |
+| "Video: scene cut" | on a cut the colours jump instead of gliding; 0 = off |
+| "Picture preset" | Standard, Film, Game or Calm: moves the sliders for you |
+
+Smoothing takes the same time at 24, 30 and 60 fps. When the picture stops, the light fades out (`fade_out`).
+
+**HyperHDR / Hyperion.** Add a device of the type `udpraw` with the address of the box, port 19446, 28 LEDs, order RGB. The
+"HDMI sync" effect shows those colours while packets arrive and returns to HDMI after a second of silence. The port has no
+password (the protocol knows none): leave `udp_raw` out if you do not use it.
+
+**Tuya wall lights.** Satellite mode `sides` sends the four edge colours (left, top, right, bottom) in one packet;
+[`tools/wall_lights/wall_lights.py`](tools/wall_lights/wall_lights.py) passes them to Tuya lamps over the local network.
+
+**ESP32 v14.8.** Subtitles inside a black bar no longer change the crop.
+
+**Tests without hardware:** `pip install ziglang tinytuya`, then `python tools/tests/run_host_tests.py` and
+`python tools/tests/test_wall_lights.py`.
+
+Scene cuts, the raw UDP input and the 10 s hold are ideas from [vevsvevs' fork](#related-projects), written anew here.
 
 ## Other lamps in the room (satellites)
 
