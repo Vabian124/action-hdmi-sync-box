@@ -84,6 +84,7 @@ struct Satellite {
   uint32_t min_interval_us{33333};
   uint32_t last_tx_us{0};
   uint8_t seq{0};
+  bool settling{false};  // the smoothed colour has not reached its target yet
   struct sockaddr_storage addr;
   socklen_t addrlen{0};
   bool resolved{false};
@@ -104,6 +105,7 @@ class SyncBox : public Component {
  public:
   void setup() override;
   void loop() override;
+  void on_shutdown() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::BUS; }
 
@@ -294,6 +296,7 @@ class SyncBox : public Component {
 
  protected:
   void build_sequence_();
+  void uart_send_(size_t k);
   void process_frame_();
   void update_crop_(const uint8_t *lum_rows, const uint8_t *lum_cols, const uint8_t *lum_cols_mid);
   void push_black_();
@@ -447,6 +450,7 @@ class SyncBox : public Component {
 #endif
   bool con_server_failed_{false}, con_authed_{false};
   uint32_t con_reset_ms_{0};
+  uint32_t con_active_ms_{0};
   std::string con_auth_buf_;
   // to, co petla wie o ESP32 (kopia aux_raw_)
   bool esp_fresh_{false};
@@ -515,6 +519,7 @@ class SyncBox : public Component {
   // ostatni bufor tasmy czekajacy na wysylke do satelitow (wysylka idzie z petli, nie z transmit())
   std::vector<uint8_t> sat_rgb_;
   bool sat_pending_{false};
+  bool sat_settling_{false};
   bool sat_hold_{false};  // trwa zapis posredni tasmy: bez wysylki do satelitow
   uint32_t sat_us_sum_{0}, sat_us_max_{0}, sat_us_cnt_{0};  // czas obslugi jednego satelity (liczenie + UDP)
   bool sat_full_{false};              // jest satelita `full`: loop() robi kopie pola dla wysylki
