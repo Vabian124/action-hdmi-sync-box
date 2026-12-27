@@ -124,7 +124,10 @@ void params_save(void)
         capture_resume();
         return;
     }
-    nvs_set_blob(h, PARAMS_KEY, &g_params, sizeof(params_t));
+    static params_t out;
+    out = g_params;
+    out.pattern = 0;                 // a saved test pattern would replace the picture after every power-up
+    nvs_set_blob(h, PARAMS_KEY, &out, sizeof(params_t));
     nvs_commit(h);
     nvs_close(h);
     capture_resume();

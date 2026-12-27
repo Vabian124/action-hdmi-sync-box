@@ -27,7 +27,7 @@
 #include "freertos/FreeRTOS.h"
 #include "pins.h"
 
-#define LINK_FW_VERSION 147                      // v14.7
+#define LINK_FW_VERSION 148                      // v14.8
 #define LINK_UP_HDR     26
 #define LINK_UP_PAY     (AUX_BYTES - LINK_UP_HDR - 2)
 #define LINK_DN_MAX     1024

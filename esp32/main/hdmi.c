@@ -51,13 +51,16 @@ static void ev_add(const char *fmt, ...)
 // trafia tylko zmiana tresci. Komunikat jest brany, gdy widac juz poczatek nastepnego (czyli jest caly).
 static struct { char label[3]; char text[96]; } s_ti[4];
 static volatile bool s_in_active = false, s_vs_alive = false;
+static volatile bool s_rx_seen = false;      // MCU ukladu HDMI choc raz zglosil stan wejscia
 static volatile uint16_t s_in_w = 0, s_in_h = 0, s_dropouts = 0, s_fmt_changes = 0;
 static volatile uint8_t s_in_hz = 0;
 static volatile char s_in_scan = 0;
 
 void hdmi_get_link(hdmi_link_t *l)
 {
-    l->in_active = s_in_active;
+    // Board without that MCU, or one with another log format: the picture itself (VSync) says whether there is a signal.
+    // Otherwise the strip would stay black for ever.
+    l->in_active = s_rx_seen ? s_in_active : s_vs_alive;
     l->vsync = s_vs_alive;
     l->w = s_in_w; l->h = s_in_h; l->hz = s_in_hz; l->scan = s_in_scan;
     l->dropouts = s_dropouts;
@@ -71,10 +74,12 @@ static void parse_rx(const char *txt)
     char scan = 0;
     if (strncmp(txt, "NO SIGNAL", 9) == 0) {
         s_in_active = false;
+        s_rx_seen = true;
     } else if (sscanf(txt, "Active:%dx%d%c%dHz", &w, &h, &scan, &hz) == 4) {
         if (s_in_w != 0 && (s_in_w != w || s_in_h != h || s_in_hz != hz || s_in_scan != scan)) s_fmt_changes = s_fmt_changes + 1;
         s_in_w = (uint16_t) w; s_in_h = (uint16_t) h; s_in_hz = (uint8_t) hz; s_in_scan = scan;
         s_in_active = true;
+        s_rx_seen = true;
     }
 }
 

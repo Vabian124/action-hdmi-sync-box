@@ -1062,6 +1062,7 @@ static void lbox_map_rows(uint32_t top, uint32_t bot)
 // Wykrywanie czarnych pasow, raz na ramke (tylko tryb blokowy). Obraz zaczyna sie od pierwszych dwoch kolejnych
 // probkowanych linii jasniejszych niz prog. Zakres obrazu powieksza sie od razu (cos pojawilo sie w pasie),
 // a zmniejsza dopiero po 1,5 s stabilnego wyniku - ciemna scena przy krawedzi nie jest pasem.
+#define LBOX_ONE_SIDE_US 10000000
 static void lbox_update(void)
 {
     const uint32_t vs = s_lb_vstart, vl = s_lb_vlines;
@@ -1094,6 +1095,21 @@ static void lbox_update(void)
     if (last < ve) last -= 1;
     static uint32_t top_cnt = 0, top_min = 0xFFFFFFFF, bot_cnt = 0, bot_max = 0;
     uint32_t top = s_lb_top, bot = s_lb_bot;
+    // Subtitles or a menu in one bar: the other bar stays black. A picture that really became taller lights up both, so
+    // one side alone counts only after LBOX_ONE_SIDE_US. Until then the sides keep sampling the film itself.
+    static int64_t one_side_since = 0;
+    const bool grow_top = first < top, grow_bot = last > bot;
+    if (grow_top != grow_bot && top > vs + 2 && bot + 2 < ve) {
+        const int64_t now = esp_timer_get_time();
+        if (one_side_since == 0) one_side_since = now;
+        if (now - one_side_since < LBOX_ONE_SIDE_US) {
+            if (grow_top) first = top; else last = bot;
+        } else {
+            one_side_since = 0;
+        }
+    } else {
+        one_side_since = 0;
+    }
     if (first < top) { top = first; top_cnt = 0; top_min = 0xFFFFFFFF; }
     else if (first > top + 2) {
         if (first < top_min) top_min = first;

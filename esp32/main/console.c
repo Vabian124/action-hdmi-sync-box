@@ -448,7 +448,13 @@ static void handle_line(char *line)
         if (!strcmp(v, "log")) { char *a = strtok(NULL, " \t"); hdmi_log_print(a && !strcmp(a, "clear")); return; }
         uint8_t bytes[64];
         int n = 0;
-        while (v && n < 64) { bytes[n++] = (uint8_t)strtol(v, NULL, 16); v = strtok(NULL, " \t"); }
+        while (v && n < 64) {        // a mistyped word must not reach the HDMI MCU as a byte
+            char *end = NULL;
+            const long b = strtol(v, &end, 16);
+            if (end == v || *end != 0 || b < 0 || b > 255) { printf("nie bajt hex: %s (nic nie wyslano)\n", v); return; }
+            bytes[n++] = (uint8_t) b;
+            v = strtok(NULL, " \t");
+        }
         if (n) { hdmi_uart_send(bytes, n); printf("wyslano %d B\n", n); }
     } else if (!strcmp(cmd, "ver")) {
         const esp_partition_t *run = esp_ota_get_running_partition();
