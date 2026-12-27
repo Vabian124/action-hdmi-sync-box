@@ -1713,12 +1713,19 @@ void SyncBoxLight::setup() {
   }
   memset(this->buf_, 0, this->num_leds_ * 3);
   memset(this->effect_data_, 0, this->num_leds_);
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 11, 0)
+  this->internal_accessor_.color_data = this->buf_;
+  this->internal_accessor_.effect_data = this->effect_data_;
+  this->accessor_ = &this->internal_accessor_;
+#endif
 }
 
+#if ESPHOME_VERSION_CODE < VERSION_CODE(2026, 11, 0)
 light::ESPColorView SyncBoxLight::get_view_internal(int32_t index) const {
   uint8_t *led = this->buf_ + index * 3;
   return {led, led + 1, led + 2, nullptr, this->effect_data_ + index, &this->correction_};
 }
+#endif
 
 void SyncBoxLight::dump_config() {
   ESP_LOGCONFIG(TAG,

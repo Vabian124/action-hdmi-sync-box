@@ -12,6 +12,8 @@
 #include "esphome/core/component.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/macros.h"
+#include "esphome/core/version.h"
 #include "esphome/components/light/addressable_light.h"
 #include "esphome/components/light/addressable_light_effect.h"
 #include "esphome/components/light/esp_color_view.h"
@@ -560,7 +562,11 @@ class SyncBoxLight : public light::AddressableLight {
   void refresh();
 
  protected:
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 11, 0)
+  light::CorrectedBufferColorAccessor internal_accessor_{nullptr, nullptr, {0, 1, 2}, &this->correction_};
+#else
   light::ESPColorView get_view_internal(int32_t index) const override;
+#endif
 
   uint8_t *buf_{nullptr};          // R,G,B na piksel
   uint8_t *effect_data_{nullptr};
