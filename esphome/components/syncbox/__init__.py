@@ -78,6 +78,9 @@ CONF_WALLS = "walls"
 CONF_TRANSITION = "transition"
 CONF_GAMMA = "gamma"
 CONF_BLUR = "blur"
+CONF_CUT_SENSITIVITY = "cut_sensitivity"
+CONF_FADE_OUT = "fade_out"
+CONF_UDP_RAW = "udp_raw"
 
 # co dostaje satelita (patrz SatelliteMode w syncbox.h)
 SATELLITE_MODES = {
@@ -88,6 +91,7 @@ SATELLITE_MODES = {
     "right": 4,
     "bottom": 5,
     "full": 6,  # cala siatka 16x16 (256 px) w dwoch kolejnych universach
+    "sides": 8,  # 4 px in one packet: average colour of the left, top, right and bottom edge
     "room": 7,  # obwod pokoju: kolory krawedzi ekranu rozlozone po scianach (patrz walls)
 }
 
@@ -169,6 +173,12 @@ VIDEO_SCHEMA = cv.Schema(
         # przygaszanie przy ciemnym srodku: 0 = wylaczone, 100% = krawedz nie swieci jasniej niz obraz w glebi
         cv.Optional(CONF_INNER_DIM, default=0.0): cv.percentage,
         cv.Optional(CONF_INTERPOLATION, default=True): cv.boolean,
+        # scene cut: colours jump at once instead of being smoothed; 0 = off, 10 = most sensitive
+        cv.Optional(CONF_CUT_SENSITIVITY, default=5): cv.float_range(min=0.0, max=10.0),
+        # strip and satellites fade out when the picture stops; 0ms = straight to black
+        cv.Optional(CONF_FADE_OUT, default="500ms"): cv.All(
+            cv.positive_time_period_milliseconds, cv.Range(max=cv.TimePeriod(seconds=10))
+        ),
         # kalibracja kolorow obrazu (do zmiany w locie przez set_video_levels / set_white_balance / set_video_gamma)
         cv.Optional(CONF_BLACK_LEVEL, default=0): cv.int_range(min=0, max=200),
         cv.Optional(CONF_WHITE_LEVEL, default=255): cv.int_range(min=50, max=255),
@@ -259,6 +269,10 @@ def _console_sockets(config):
     if CONF_ESP32_CONSOLE in config:
         socket.consume_sockets(1, "syncbox_console", socket.SocketType.TCP_LISTEN)(config)
         socket.consume_sockets(1, "syncbox_console")(config)
+    if CONF_UDP_RAW in config:
+        socket.consume_sockets(1, "syncbox_udp_raw", socket.SocketType.UDP)(config)
+    if config[CONF_SATELLITES]:
+        socket.consume_sockets(1, "syncbox_satellites", socket.SocketType.UDP)(config)
     return config
 
 
@@ -297,6 +311,11 @@ CONFIG_SCHEMA = cv.All(
             # Konsola ESP32 po sieci: serwer TCP, przez ktory dzialaja komendy konsoli i wgrywanie firmware ESP32
             # (bench/*.py i esp32_upload.py przyjmuja adres tcp://IP:port zamiast portu COM). Haslo = pierwsza linia
             # wyslana przez klienta; bez hasla kazdy w sieci lokalnej moze sterowac ESP32 i wgrac mu firmware.
+            # Colours from HyperHDR / Hyperion ("udpraw" device), R, G, B per section in strip order; has priority over HDMI
+            # in the "HDMI sync" effect while packets arrive. 5568 is taken by E1.31.
+            cv.Optional(CONF_UDP_RAW): cv.Schema(
+                {cv.Optional(CONF_PORT, default=19446): cv.port}
+            ),
             cv.Optional(CONF_ESP32_CONSOLE): cv.Schema(
                 {
                     cv.Optional(CONF_PORT, default=2323): cv.port,
@@ -378,6 +397,8 @@ async def to_code(config):
     cg.add(var.set_inner_mix(v[CONF_INNER_MIX]))
     cg.add(var.set_inner_dim(v[CONF_INNER_DIM]))
     cg.add(var.set_interpolation(v[CONF_INTERPOLATION]))
+    cg.add(var.set_cut_sensitivity(v[CONF_CUT_SENSITIVITY]))
+    cg.add(var.set_fade_out(v[CONF_FADE_OUT].total_milliseconds))
     cg.add(var.set_video_levels(v[CONF_BLACK_LEVEL], v[CONF_WHITE_LEVEL]))
     wb = v[CONF_WHITE_BALANCE]
     cg.add(var.set_white_balance(wb[CONF_RED], wb[CONF_GREEN], wb[CONF_BLUE]))
@@ -404,6 +425,9 @@ async def to_code(config):
     if CONF_HDMI_DROPOUTS in config:
         s = await sensor.new_sensor(config[CONF_HDMI_DROPOUTS])
         cg.add(var.set_hdmi_dropouts_sensor(s))
+    if CONF_UDP_RAW in config and v[CONF_ENABLED]:
+        cg.add_define("SYNCBOX_UDP_RAW")
+        cg.add(var.set_udp_raw(config[CONF_UDP_RAW][CONF_PORT]))
     if CONF_ESP32_CONSOLE in config:
         c = config[CONF_ESP32_CONSOLE]
         cg.add_define("SYNCBOX_CONSOLE")

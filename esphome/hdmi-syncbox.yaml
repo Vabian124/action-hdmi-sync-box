@@ -7,7 +7,7 @@
 #  - wideo: odbior pola 48x27 RGB z naglowkiem i blokiem stanu ESP32 (4416 B) po SPI slave z DMA (P14-P17),
 #    mapowanie na boki, wykrywanie czarnych pasow, wygladzanie, nasycenie, jasnosc, auto-off
 #  - sceny = efekty ESPHome, kolor statyczny i malowanie sekcji z Home Assistant
-#  - przycisk P26: krotko = wlacz/wylacz, 3 s = reset ustawien (w tym Wi-Fi)
+#  - przycisk P26: krotko = wlacz/wylacz, 10 s = reset ustawien (w tym Wi-Fi)
 #  - minutnik wylaczenia, liczniki FPS, czujnik sygnalu HDMI
 #  - synchronizacja HDMI to EFEKT swiatla "HDMI sync" (jak sceny); ESPHome pamieta efekt
 #    we flashu, wiec po zaniku zasilania box wraca do synchronizacji; bez sygnalu tasma jest czarna
@@ -22,16 +22,20 @@
 substitutions:
   name: hdmi-syncbox
   friendly_name: HDMI Sync Box
+  # The board says which bootloader is in the module; an update made for the other one does not take effect.
+  #   generic-bk7238-tuya - converted over Wi-Fi (UnTuyaOS3), Tuya bootloader still in place
+  #   generic-bk7238      - flashed over UART with the OpenBeken bootloader
+  bk_board: generic-bk7238-tuya
+  # Receiver of the edge colours for lamps without E1.31 (tools/wall_lights): IPv4 address of the server, or "multicast"
+  wall_lights_server: "multicast"
 
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  min_version: 2026.10.0
 
 bk72xx:
-  # generic-bk7238, nie t1-u: w module siedzi bootloader OpenBeken (klasyczny uklad Bekena,
-  # OTA jako RBL do partycji download 0x132000). Uklad t1-u szykuje OTA dla bootloadera Tuya
-  # i pod OBK "instaluje sie" bez efektu. Piny (P0, P24, P26, P14-P17) sa te same.
-  board: generic-bk7238
+  board: ${bk_board}
   framework:
     version: recommended
     loglevel: warn
@@ -68,6 +72,11 @@ ota:
 web_server:
   port: 80
   version: 3
+  local: true               # the page comes from the box itself, no internet needed
+  log: false                # every log line costs the main loop about 5 ms per open page; use the ESPHome log instead
+  auth:
+    username: !secret web_username
+    password: !secret web_password
   sorting_groups:
     - id: grp_control
       name: "Control"
@@ -103,10 +112,11 @@ syncbox:
     number: P24
     inverted: true          # fizyczne LOW = tasma wlaczona
   color_order: BRG
+  # Total number of sections (28) and the start corner. "Mounting: TV size" divides them over the edges while running.
   layout:
-    left: 7
-    top: 14
-    right: 7
+    left: 8
+    top: 12
+    right: 8
     bottom: 0               # 3-stronny montaz; dla 4-stronnego wpisz 14
     # Patrzac od PRZODU TV: tasma zaczyna sie w prawym dolnym rogu, idzie w gore prawej krawedzi,
     # przez gore w lewo i w dol lewej krawedzi (na rysunku od tylu to lewy dolny rog).
@@ -122,7 +132,18 @@ syncbox:
   # mode: average (sredni kolor), mirror (kopia sekcji 1:1), left/top/right/bottom (sredni kolor boku),
   #       full (cale pole, np. 48x27 = 1296 px w kolejnych universach od universe)
   # leds: ile pikseli RGB wyslac (dla pasków WLED np. 30); address: IP albo multicast
-  satellites: []
+  # sides = four pixels in one packet: left, top, right, bottom edge (this is what tools/wall_lights receives)
+  satellites:
+    - name: "Wall lights"
+      address: ${wall_lights_server}
+      universe: 11
+      mode: sides
+      max_fps: 20           # Tuya lamps do not follow faster
+      transition: 0ms
+  # HyperHDR / Hyperion: device "udpraw", 28 LEDs, colour order RGB, this port. Used by the "HDMI sync" effect while
+  # packets arrive, then HDMI again.
+  udp_raw:
+    port: 19446
   # Przyklad: tasma dookola sufitu (61 diod) i lampa sufitowa (41 diod), obie na ESPHome z efektem e131.
   # satellites:
   #   - name: "Sufit, obwod pokoju"
@@ -169,7 +190,9 @@ syncbox:
     letterbox_detection: true
     signal_timeout: 1000ms
     auto_off: true
-    log_frames: true        # na czas uruchamiania: co 60 klatek loguje pierwsze bajty
+    log_frames: false       # true = statistics in the log every 60 frames (costs time in the main loop)
+    cut_sensitivity: 5      # start value; slider "Video: scene cut"
+    fade_out: 500ms         # when the picture stops
     interpolation: true     # plynne przejscia ~60 Hz miedzy klatkami z wolnego zrodla
   video_fps:
     name: "Video FPS"
@@ -461,6 +484,21 @@ number:
     on_value:
       - lambda: id(box).set_smoothing(x);
   - platform: template
+    name: "Video: scene cut"        # 0 = off, 10 = most sensitive: on a cut the colours jump instead of gliding
+    web_server:
+      sorting_group_id: grp_picture
+      sorting_weight: 35
+    id: video_cut
+    icon: mdi:movie-open-outline
+    optimistic: true
+    restore_value: true
+    initial_value: 5
+    min_value: 0
+    max_value: 10
+    step: 1
+    on_value:
+      - lambda: id(box).set_cut_sensitivity(x);
+  - platform: template
     name: "Video: sampling depth"
     web_server:
       sorting_group_id: grp_picture
@@ -582,6 +620,35 @@ number:
     step: 0.05
     on_value:
       - lambda: id(box).set_gamma_channel(2, x);
+  # 16:9 TV, strip with 10 cm per section: 43" = 9/10/9, 55" = 8/12/8, 65" = 7/14/7, 75" = 6/16/6 (left/top/right)
+  - platform: template
+    name: "Mounting: TV size"
+    web_server:
+      sorting_group_id: grp_mounting
+      sorting_weight: 1
+    icon: mdi:television
+    optimistic: true
+    restore_value: true
+    initial_value: 55
+    min_value: 32
+    max_value: 100
+    step: 1
+    unit_of_measurement: "in"
+    on_value:
+      - lambda: id(box).set_tv_size(x);
+  - platform: template
+    name: "Mounting: top sections (0 = from TV size)"
+    web_server:
+      sorting_group_id: grp_mounting
+      sorting_weight: 2
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: 0
+    max_value: 26
+    step: 1
+    on_value:
+      - lambda: id(box).set_top_sections(x);
   - platform: template
     name: "Mounting: left side offset"
     web_server:
@@ -643,7 +710,55 @@ number:
                 id: countdown
                 minutes: !lambda 'return (int) x;'
 
+# Presets move the sliders; every slider can still be changed afterwards.
+select:
+  - platform: template
+    name: "Picture preset"
+    web_server:
+      sorting_group_id: grp_picture
+      sorting_weight: 1
+    icon: mdi:tune-variant
+    optimistic: true
+    restore_value: true
+    options: ["Standard", "Film", "Game", "Calm"]
+    initial_option: "Standard"
+    set_action:
+      - number.set:
+          id: video_smoothing
+          value: !lambda 'return x == "Film" ? 0.6f : x == "Game" ? 0.0f : x == "Calm" ? 0.9f : 0.2f;'
+      - number.set:
+          id: video_cut
+          value: !lambda 'return x == "Film" ? 6.0f : x == "Calm" ? 3.0f : 5.0f;'
+
 switch:
+  - platform: template
+    name: "Mounting: strip starts on the other side"
+    web_server:
+      sorting_group_id: grp_mounting
+      sorting_weight: 3
+    icon: mdi:swap-horizontal
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: id(box).set_mirrored(true);
+    turn_off_action:
+      - lambda: id(box).set_mirrored(false);
+  # Left red, top green, right blue, first section white; switches itself off after a minute
+  - platform: template
+    id: show_edges
+    name: "Mounting: show edges"
+    web_server:
+      sorting_group_id: grp_mounting
+      sorting_weight: 4
+    icon: mdi:television-guide
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - lambda: id(box).set_show_layout(true);
+      - script.execute: edges_off
+    turn_off_action:
+      - script.stop: edges_off
+      - lambda: id(box).set_show_layout(false);
   - platform: template
     name: "Diagnostics: section log"
     web_server:
@@ -703,6 +818,11 @@ switch:
       - lambda: id(box).set_auto_off(false);
 
 script:
+  - id: edges_off
+    mode: restart
+    then:
+      - delay: 60s
+      - switch.turn_off: show_edges
   - id: countdown
     mode: restart
     parameters:
@@ -735,9 +855,9 @@ binary_sensor:
         then:
           - light.toggle: strip
       - timing:
-          - ON for at least 3s
+          - ON for at least 10s
         then:
-          - logger.log: "Przycisk 3 s: reset ustawien"
+          - logger.log: "Button held for 10 s: factory reset"
           - button.press: do_factory_reset
 
 button:

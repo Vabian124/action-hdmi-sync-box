@@ -28,7 +28,7 @@
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
-#if defined(SYNCBOX_SATELLITES) || defined(SYNCBOX_CONSOLE)
+#if defined(SYNCBOX_SATELLITES) || defined(SYNCBOX_CONSOLE) || defined(SYNCBOX_UDP_RAW)
 #include "esphome/components/socket/socket.h"
 #endif
 
@@ -46,6 +46,7 @@ enum SatelliteMode : uint8_t {
   SAT_BOTTOM = 5,   // ... dolnego
   SAT_FULL = 6,     // cala siatka wideo, 170 px na universe (48x27 = 1296 px -> 8 kolejnych universe)
   SAT_ROOM = 7,     // obwod pokoju: kolory krawedzi ekranu rozlozone po odcinkach tasmy lampy (segs)
+  SAT_SIDES = 8,  // four pixels in one packet: average of the left, top, right, bottom edge
 };
 
 class SyncBoxLight;
@@ -121,6 +122,35 @@ class SyncBox : public Component {
   }
   void set_start_corner(uint8_t c) { this->start_corner_ = c; }
   void set_clockwise(bool cw) { this->clockwise_ = cw; }
+  // ---- layout while running (3-sided mounting) ----
+  void set_tv_size(float inches) {
+    if (inches == inches && inches != this->tv_inches_) {
+      this->tv_inches_ = inches;
+      this->apply_layout_();
+    }
+  }
+  // sections along the top edge; 0 = from the TV size
+  void set_top_sections(float n) {
+    if (n == n && (uint8_t) n != this->top_sections_) {
+      this->top_sections_ = (uint8_t) n;
+      this->apply_layout_();
+    }
+  }
+  // strip that starts on the other side than `start_corner` says
+  void set_mirrored(bool b) {
+    if (b != this->mirrored_) {
+      this->mirrored_ = b;
+      this->apply_layout_();
+    }
+  }
+  void set_show_layout(bool b);  // each edge its own colour, to check the mounting
+  // ---- motion ----
+  void set_cut_sensitivity(float s) { this->cut_sens_ = clamp(s, 0.0f, 10.0f); }
+  void set_fade_out(uint32_t ms) { this->fade_out_ms_ = ms; }
+#ifdef SYNCBOX_UDP_RAW
+  void set_udp_raw(uint16_t port) { this->net_port_ = port; }
+#endif
+  bool is_network_input() const { return this->net_active_; }
   void set_color_order(uint8_t a, uint8_t b, uint8_t c) {
     this->order_[0] = a;
     this->order_[1] = b;
@@ -300,6 +330,15 @@ class SyncBox : public Component {
   void build_sequence_();
   void uart_send_(size_t k);
   void update_ranges_();
+  void section_colors_(bool snap);
+  void present_(uint32_t now_us, bool cut);
+  void picture_lost_();
+  void fade_tick_(uint32_t now);
+  void apply_layout_();
+  void push_layout_();
+#ifdef SYNCBOX_UDP_RAW
+  void net_loop_();
+#endif
   void process_frame_();
   void update_crop_(const uint8_t *lum_rows, const uint8_t *lum_cols, const uint8_t *lum_cols_mid);
   void push_black_();
@@ -336,6 +375,11 @@ class SyncBox : public Component {
   uint8_t start_corner_{0};
   bool clockwise_{true};
   std::vector<Segment> seq_;
+  float tv_inches_{0.0f};     // 0 = sides exactly as configured
+  uint8_t top_sections_{0};
+  bool mirrored_{false};
+  bool show_layout_{false};
+  uint32_t layout_ms_{0};
   uint8_t layout_gen_{0};  // changes with every rebuild of seq_
   struct SectionRange {
     uint8_t e[4];  // cells at the edge: xa, xb, ya, yb
@@ -483,6 +527,20 @@ class SyncBox : public Component {
   Crop pending_crop_{0, 0, 15, 15};
   uint8_t pending_count_{0};
   std::vector<float> smooth_;
+  std::vector<float> target_, target_prev_;  // section colours before smoothing: this frame, the previous one
+  float cut_sens_{5.0f};
+  float alpha_{1.0f}, alpha_for_{-1.0f};     // smooth_alpha() and what it was calculated for
+  uint32_t alpha_dt_us_{0};
+  uint32_t fade_out_ms_{500};
+  uint32_t fade_start_ms_{0}, fade_tick_ms_{0};
+  bool fading_{false};
+  bool net_active_{false};                   // colours come from the network input
+#ifdef SYNCBOX_UDP_RAW
+  std::unique_ptr<socket::Socket> net_sock_;
+  uint16_t net_port_{0};
+  bool net_failed_{false};
+  uint32_t net_last_ms_{0};
+#endif
   std::vector<Color> seg_colors_;
 
   // stan

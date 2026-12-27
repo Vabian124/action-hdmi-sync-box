@@ -10,7 +10,7 @@
 
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
-#if defined(SYNCBOX_SATELLITES) || defined(SYNCBOX_CONSOLE)
+#if defined(SYNCBOX_SATELLITES) || defined(SYNCBOX_CONSOLE) || defined(SYNCBOX_UDP_RAW)
 #include "esphome/components/network/util.h"
 #endif
 
@@ -84,6 +84,8 @@ void SyncBox::setup() {
   this->seg_colors_.assign(this->seq_.size(), Color::BLACK);
   this->mix_v_.assign(this->seq_.size(), 0.0f);
   this->mix_d_.assign(this->seq_.size(), 0.0f);
+  this->target_.assign(this->seq_.size() * 3, 0.0f);
+  this->target_prev_.assign(this->seq_.size() * 3, 0.0f);
   this->eff_w_ = this->grid_w_;
   this->eff_h_ = this->grid_h_;
   this->crop_ = Crop{0, 0, (uint8_t) (this->grid_w_ - 1), (uint8_t) (this->grid_h_ - 1)};
@@ -168,11 +170,11 @@ void SyncBox::dump_config() {
                 YESNO(this->satellites_enabled_));
   for (auto &sat : this->satellites_) {
     static const char *const MODES[] = {"average colour", "strip copy", "left side",   "top side",
-                                        "right side",    "bottom side",   "whole field",  "room perimeter"};
+                                        "right side",    "bottom side",   "whole field",  "room perimeter", "all sides"};
     ESP_LOGCONFIG(TAG, "    %s: %s, universe %u, %s, %u px, brightness %.2f, max %u fps, transition %u ms, gamma %.1f",
                   sat.name.empty() ? "(unnamed)" : sat.name.c_str(),
                   sat.address.empty() ? "multicast" : sat.address.c_str(), sat.universe,
-                  MODES[sat.mode < 8 ? sat.mode : 0], sat.leds, sat.brightness,
+                  MODES[sat.mode < 9 ? sat.mode : 0], sat.leds, sat.brightness,
                   (unsigned) (1000000 / (sat.min_interval_us ? sat.min_interval_us : 1)),
                   (unsigned) (sat.tau_us / 1000), sat.gamma);
   }
@@ -194,6 +196,7 @@ void SyncBox::set_mode(SyncBoxMode m) {
   if (m == this->mode_)
     return;
   this->mode_ = m;
+  this->fading_ = false;
   ESP_LOGI(TAG, "Mode: %s", m == MODE_VIDEO ? "video (HDMI)" : "light");
   if (m == MODE_LIGHT) {
     if (this->light_ != nullptr)
@@ -201,7 +204,7 @@ void SyncBox::set_mode(SyncBoxMode m) {
   } else {
     std::fill(this->smooth_.begin(), this->smooth_.end(), 0.0f);
     std::fill(this->mix_v_.begin(), this->mix_v_.end(), 0.0f);
-    if (!this->signal_ && this->auto_off_)
+    if (!this->signal_ && !this->net_active_ && this->auto_off_)
       this->push_black_();
   }
 }
@@ -218,8 +221,11 @@ void SyncBox::build_sequence_() {
   this->seq_.clear();
   if (n == 0)
     return;
+  // strip mounted the other way round: the same corners seen in a mirror, opposite direction
+  const uint8_t corner = this->mirrored_ ? (uint8_t) (3 - this->start_corner_) : this->start_corner_;
+  const bool cw = this->clockwise_ != this->mirrored_;
   int start = 0;
-  switch (this->start_corner_) {
+  switch (corner) {
     case 1:  // top_left = początek boku górnego
       start = this->sides_[0];
       break;
@@ -233,7 +239,7 @@ void SyncBox::build_sequence_() {
       start = 0;
   }
   for (int k = 0; k < n; k++) {
-    int idx = this->clockwise_ ? (start + k) % n : ((start - 1 - k) % n + n) % n;
+    int idx = cw ? (start + k) % n : ((start - 1 - k) % n + n) % n;
     this->seq_.push_back(ring[idx]);
   }
 #ifdef SYNCBOX_SATELLITES
@@ -258,6 +264,61 @@ void SyncBox::uart_send_(size_t k) {
   }
   delayMicroseconds(3);  // ostatni bajt w rejestrze przesuwnym
   this->last_tx_end_us_ = micros();
+}
+
+// Layout changes while running. The number of sections never changes, only how they are divided over the edges.
+void SyncBox::apply_layout_() {
+  const uint8_t total = (uint8_t) this->total_segments();
+  if (this->sides_[SIDE_BOTTOM] == 0 && total >= 3 && (this->tv_inches_ > 0.0f || this->top_sections_ != 0)) {
+    uint8_t top = this->top_sections_ != 0 ? this->top_sections_ : top_sections_for(this->tv_inches_, total);
+    if (top > total - 2)
+      top = total - 2;
+    const uint8_t left = (total - top) / 2;
+    this->set_sides(left, top, total - top - left, 0);
+  }
+  if (this->smooth_.empty())
+    return;  // before setup(), which builds the sequence itself
+  this->build_sequence_();
+  std::fill(this->smooth_.begin(), this->smooth_.end(), 0.0f);
+  std::fill(this->target_.begin(), this->target_.end(), 0.0f);
+  std::fill(this->mix_v_.begin(), this->mix_v_.end(), 0.0f);
+  std::fill(this->mix_d_.begin(), this->mix_d_.end(), 0.0f);
+#ifdef SYNCBOX_SATELLITES
+  for (auto &sat : this->satellites_)
+    sat.prepared = false;
+#endif
+  ESP_LOGI(TAG, "Layout: left %u, top %u, right %u, bottom %u%s", this->sides_[0], this->sides_[1], this->sides_[2],
+           this->sides_[3], this->mirrored_ ? ", mirrored" : "");
+  if (this->show_layout_)
+    this->push_layout_();
+}
+
+void SyncBox::set_show_layout(bool b) {
+  if (b == this->show_layout_)
+    return;
+  this->show_layout_ = b;
+  this->fading_ = false;
+  if (b) {
+    this->interp_done_ = true;
+    this->push_layout_();
+  } else if (this->mode_ == MODE_LIGHT && this->light_ != nullptr) {
+    this->light_->restore_static();
+  } else {
+    this->push_black_();
+  }
+}
+
+// Left red, top green, right blue, bottom yellow; the first section of the strip white.
+void SyncBox::push_layout_() {
+  static const Color SIDE[4] = {Color(200, 0, 0), Color(0, 200, 0), Color(0, 0, 200), Color(160, 120, 0)};
+  if (this->light_ == nullptr || this->seq_.empty())
+    return;
+  std::vector<Color> c(this->seq_.size());
+  for (size_t i = 0; i < c.size(); i++)
+    c[i] = SIDE[this->seq_[i].side & 3];
+  c[0] = Color(200, 200, 200);
+  this->light_->push_video(c.data(), c.size());
+  this->blanked_ = false;
 }
 
 void SyncBox::transmit(const uint8_t *rgb, size_t num_leds, bool light_on) {
@@ -344,7 +405,10 @@ void SyncBox::loop() {
 #endif
     this->frame_ready_ = false;
   }
-  if (this->interpolate_ && !this->interp_done_)
+#ifdef SYNCBOX_UDP_RAW
+  this->net_loop_();
+#endif
+  if (this->interpolate_ && !this->interp_done_ && !this->show_layout_)
     this->interpolate_tick_(micros());
   // Sygnal "jest" dopiero po 500 ms ciaglych ramek: uklad wideo bez wejscia HDMI potrafi wystawiac
   // pojedyncze ramki ze smieciowa synchronizacja i czujnik migalby on/off.
@@ -374,17 +438,26 @@ void SyncBox::loop() {
     if (this->signal_sensor_ != nullptr)
       this->signal_sensor_->publish_state(sig);
 #endif
-    if (!sig && this->mode_ == MODE_VIDEO && this->auto_off_)
-      this->push_black_();
+    if (sig)
+      this->fading_ = false;
+    else
+      this->picture_lost_();
   }
+  if (this->fading_)
+    this->fade_tick_(now);
 #endif
   // Tryb wideo bez sygnalu (np. tuz po starcie, zanim uklad wideo ruszy): nie zostawiaj
   // na tasmie odtworzonego koloru statycznego (zwykle biel), tylko czern.
-  if (this->auto_off_ && !this->signal_ && !this->blanked_ && this->video_active_())
+  if (this->auto_off_ && !this->signal_ && !this->net_active_ && !this->blanked_ && !this->fading_ &&
+      !this->show_layout_ && this->video_active_())
     this->push_black_();
 
   // Okresowe odswiezanie: jesli przez refresh_interval nic nie poszlo do tasmy, wyslij bufor ponownie
   // (uklady SM16703 po zaklóceniu albo po wlaczeniu zasilania moga trzymac smieci / biel).
+  if (this->show_layout_ && (uint32_t) (now - this->layout_ms_) >= 500) {
+    this->layout_ms_ = now;
+    this->push_layout_();  // also wins from an effect or a colour chosen in the meantime
+  }
   if (this->refresh_interval_ms_ != 0 && this->light_ != nullptr && this->light_->is_on() &&
       (int32_t) (now - this->last_tx_ms_) >= (int32_t) this->refresh_interval_ms_)
     this->light_->refresh();  // (roznica bez znaku dawala tu drugi zapis tasmy zaraz po kazdej klatce)
@@ -575,6 +648,8 @@ void SyncBox::prepare_satellite_(Satellite &sat) {
       }
     }
     px = sat.taps.size();
+  } else if (sat.mode == SAT_SIDES) {
+    px = 4;
   } else if (sat.mode == SAT_MIRROR) {
     px = std::min<size_t>(this->seq_.size(), 170);
   }
@@ -716,7 +791,7 @@ void SyncBox::send_satellites_(const uint8_t *rgb, size_t num_leds, bool light_o
       // z kopii pola (loop()): do frame_buf_ watek SPI moze juz wpisywac nastepna klatke
       const size_t total_px = this->full_snap_.size() / 3;
       // Without a live picture (signal lost, light mode) the copy is an old frame: send the strip's average instead.
-      const bool live = this->mode_ == MODE_VIDEO && !this->blanked_;
+      const bool live = this->mode_ == MODE_VIDEO && this->signal_ && !this->net_active_ && !this->show_layout_;
       uint8_t flat[3] = {0, 0, 0};
       if (cnt[4] != 0)
         for (uint8_t c = 0; c < 3; c++)
@@ -797,6 +872,12 @@ void SyncBox::send_satellites_(const uint8_t *rgb, size_t num_leds, bool light_o
           }
         }
       }
+    } else if (sat.mode == SAT_SIDES) {
+      for (uint8_t s = 0; s < 4; s++) {
+        const uint8_t from = cnt[s] != 0 ? s : 4;  // an edge without sections gets the average of all
+        for (uint8_t c = 0; c < 3; c++)
+          tgt[s * 3 + c] = cnt[from] != 0 ? (int32_t) ((sum[from][c] << 8) / cnt[from]) : 0;
+      }
     } else if (sat.mode == SAT_MIRROR) {
       for (size_t i = 0; i < px * 3; i++)
         tgt[i] = i < num_leds * 3 ? (int32_t) rgb[i] << 8 : 0;
@@ -818,7 +899,7 @@ void SyncBox::send_satellites_(const uint8_t *rgb, size_t num_leds, bool light_o
     }
     const int32_t br8 = (int32_t) (br * 256.0f + 0.5f);
     const bool use_enc = !sat.enc.empty();
-    const size_t out_px = (sat.mode == SAT_ROOM || sat.mode == SAT_MIRROR) ? px : sat.leds;
+    const size_t out_px = (sat.mode == SAT_ROOM || sat.mode == SAT_MIRROR || sat.mode == SAT_SIDES) ? px : sat.leds;
     sat.settling = false;
     for (size_t k = 0; k < out_px; k++) {
       const size_t sp = px == 1 ? 0 : k;
@@ -1434,7 +1515,6 @@ void SyncBox::process_frame_() {
   const int W = this->eff_w_;
   const uint8_t *f = this->frame_buf_ + this->pix_off_;
   const int H = this->eff_h_;
-  const uint8_t ir = this->pix_order_[0], ig = this->pix_order_[1], ib = this->pix_order_[2];
 
   if (this->letterbox_) {
     uint8_t rows[64] = {0}, cols[64] = {0}, cols_mid[64] = {0};  // najjasniejsza skladowa w wierszu / kolumnie
@@ -1459,13 +1539,31 @@ void SyncBox::process_frame_() {
     this->update_crop_(rows, cols, cols_mid);
   }
 
+  if (this->net_active_) {  // colours come from the network now
+    this->log_stats_();
+    return;
+  }
+  this->section_colors_(false);
+  const bool cut = is_scene_cut(this->target_prev_.data(), this->target_.data(), this->seq_.size(), this->cut_sens_);
+  if (cut)
+    this->section_colors_(true);  // once more, with the slow centre values at their new level straight away
+  this->present_(micros(), cut);
+  this->log_stats_();
+}
+
+// Colours of all sections from the current frame into target_ (levels, balance, gamma, saturation, centre light,
+// brightness), before smoothing. snap: the slow centre brightness jumps to its new value (scene cut).
+void SyncBox::section_colors_(bool snap) {
+  const int W = this->eff_w_;
+  const uint8_t *f = this->frame_buf_ + this->pix_off_;
+  const uint8_t ir = this->pix_order_[0], ig = this->pix_order_[1], ib = this->pix_order_[2];
   if (this->lut_dirty_)
     this->rebuild_lut_();
-  const float sat = this->saturation_, vb = this->video_brightness_, alpha = 1.0f - this->smoothing_;
+  const float sat = this->saturation_, vb = this->video_brightness_;
   const size_t n = this->seq_.size();
   const float mix = this->inner_mix_, dim = this->inner_dim_;
   const bool mix_on = (mix > 0.0f || dim > 0.0f) && this->mix_v_.size() >= n && this->mix_d_.size() >= n;
-  const float mix_att = std::min(1.0f, (float) this->frame_interval_us_ / MIX_TAU_US);
+  const float mix_att = snap ? 1.0f : std::min(1.0f, (float) this->frame_interval_us_ / MIX_TAU_US);
   this->update_ranges_();
   for (size_t s = 0; s < n; s++) {
     const uint8_t xa = this->ranges_[s].e[0], xb = this->ranges_[s].e[1], ya = this->ranges_[s].e[2],
@@ -1558,36 +1656,50 @@ void SyncBox::process_frame_() {
       }
     }
     // jasność trybu wideo
-    fr *= vb;
-    fg *= vb;
-    fb *= vb;
-    // wygładzanie w czasie
-    float *sm = &this->smooth_[s * 3];
-    sm[0] += (fr - sm[0]) * alpha;
-    sm[1] += (fg - sm[1]) * alpha;
-    sm[2] += (fb - sm[2]) * alpha;
-    this->seg_colors_[s] = Color((uint8_t) (sm[0] + 0.5f), (uint8_t) (sm[1] + 0.5f), (uint8_t) (sm[2] + 0.5f));
+    this->target_[s * 3] = fr * vb;
+    this->target_[s * 3 + 1] = fg * vb;
+    this->target_[s * 3 + 2] = fb * vb;
   }
+}
 
-  if (!this->video_active_()) {
-    this->log_stats_();
-    return;
-  }
-
-  const uint32_t now_us = micros();
+// target_ -> smoothing -> strip. Shared by the HDMI picture and the network input.
+void SyncBox::present_(uint32_t now_us, bool cut) {
+  const size_t n = this->seq_.size();
+  uint32_t dt_smooth = this->frame_interval_us_;
   if (this->last_frame_us_ != 0) {
     const uint32_t dt = now_us - this->last_frame_us_;
     if (dt > 2000 && dt < 2000000)
       this->frame_interval_us_ = (this->frame_interval_us_ * 3 + dt) / 4;  // srednia kroczaca odstepu klatek
+    dt_smooth = this->frame_interval_us_;
+    if (dt > 2 * dt_smooth)
+      dt_smooth = dt;  // after a gap: the time that really passed
   }
   this->last_frame_us_ = now_us;
+  // the power function is slow without an FPU: only again when its inputs really change
+  const uint32_t moved = dt_smooth > this->alpha_dt_us_ ? dt_smooth - this->alpha_dt_us_ : this->alpha_dt_us_ - dt_smooth;
+  if (this->smoothing_ != this->alpha_for_ || moved > this->alpha_dt_us_ / 32) {
+    this->alpha_for_ = this->smoothing_;
+    this->alpha_dt_us_ = dt_smooth;
+    this->alpha_ = smooth_alpha(this->smoothing_, dt_smooth);
+  }
+  const float alpha = cut ? 1.0f : this->alpha_;
+  for (size_t s = 0; s < n; s++) {
+    const float *tg = &this->target_[s * 3];
+    float *sm = &this->smooth_[s * 3];
+    sm[0] += (tg[0] - sm[0]) * alpha;
+    sm[1] += (tg[1] - sm[1]) * alpha;
+    sm[2] += (tg[2] - sm[2]) * alpha;
+    this->seg_colors_[s] = Color((uint8_t) (sm[0] + 0.5f), (uint8_t) (sm[1] + 0.5f), (uint8_t) (sm[2] + 0.5f));
+  }
+  std::copy(this->target_.begin(), this->target_.end(), this->target_prev_.begin());
+
+  if (!this->video_active_() || this->show_layout_)
+    return;
 
   // Przed uznaniem sygnalu (500 ms ciaglych ramek) nic nie idzie na tasme: wczesniej kazda ramka blyskala na ok. 1 ms
   // i byla zaraz gaszona. Wygladzanie i okres klatek licza sie dalej.
-  if (this->auto_off_ && !this->signal_) {
-    this->log_stats_();
+  if (this->auto_off_ && !this->signal_ && !this->net_active_)
     return;
-  }
 
   // Interpolacja ma sens tylko przy wolnym zrodle (fabryczny ESP32: 10-12 fps). Przy >= 40 fps kolejna
   // klatka przychodzi, zanim przejscie zdazy zrobic drugi krok (pierwszy, t=0, nic nie zmienia), wiec
@@ -1628,25 +1740,106 @@ void SyncBox::process_frame_() {
       // klatki: budzimy ja od razu, zeby zasnela juz tylko do chwili drugiego zapisu.
       App.wake_loop_threadsafe();
     }
-    this->log_stats_();
     return;
   }
 
   // Interpolacja: nowa klatka staje sie celem; startem jest to, co jest teraz na tasmie.
   const size_t n3 = n * 3;
   for (size_t i = 0; i < n3; i++)
-    this->interp_from_[i] = this->interp_done_ ? this->interp_to_[i] : this->interp_cur_[i];
+    this->interp_from_[i] = cut ? this->smooth_[i] : (this->interp_done_ ? this->interp_to_[i] : this->interp_cur_[i]);
   for (size_t s = 0; s < n; s++) {
-    this->interp_to_[s * 3] = this->seg_colors_[s].r;
-    this->interp_to_[s * 3 + 1] = this->seg_colors_[s].g;
-    this->interp_to_[s * 3 + 2] = this->seg_colors_[s].b;
+    this->interp_to_[s * 3] = this->smooth_[s * 3];
+    this->interp_to_[s * 3 + 1] = this->smooth_[s * 3 + 1];
+    this->interp_to_[s * 3 + 2] = this->smooth_[s * 3 + 2];
   }
   this->interp_done_ = false;
   this->last_interp_push_us_ = 0;
   this->light_->set_subframes(false);
   this->interpolate_tick_(now_us);
-  this->log_stats_();
 }
+
+// The last source stopped: fade the strip (and with it the satellites) out instead of cutting to black.
+void SyncBox::picture_lost_() {
+  if (this->signal_ || this->net_active_ || !this->auto_off_ || this->mode_ != MODE_VIDEO || this->show_layout_)
+    return;
+  if (this->fade_out_ms_ == 0 || this->blanked_ || !this->video_active_()) {
+    this->push_black_();
+    return;
+  }
+  this->interp_done_ = true;
+  std::copy(this->smooth_.begin(), this->smooth_.end(), this->interp_from_.begin());
+  this->fade_start_ms_ = this->fade_tick_ms_ = millis();
+  this->fading_ = true;
+}
+
+void SyncBox::fade_tick_(uint32_t now) {
+  if (!this->video_active_() || this->show_layout_) {
+    this->fading_ = false;
+    return;
+  }
+  const uint32_t t = now - this->fade_start_ms_;
+  if ((int32_t) t >= (int32_t) this->fade_out_ms_) {
+    this->fading_ = false;
+    this->push_black_();
+    return;
+  }
+  if ((int32_t) t < 0 || (uint32_t) (now - this->fade_tick_ms_) < 16)
+    return;
+  this->fade_tick_ms_ = now;
+  const float left = 1.0f - (float) t / (float) this->fade_out_ms_;
+  for (size_t i = 0; i < this->interp_cur_.size(); i++)
+    this->interp_cur_[i] = this->interp_from_[i] * left * left;
+  this->push_colors_(this->interp_cur_.data());
+}
+
+#ifdef SYNCBOX_UDP_RAW
+// Colours from the network (HyperHDR / Hyperion "udpraw"): one packet = R, G, B for every section in strip order.
+// Two good packets within 400 ms take over from HDMI; one second of silence gives it back.
+void SyncBox::net_loop_() {
+  const uint32_t now = millis();
+  if (!this->net_sock_) {
+    if (this->net_failed_ || this->net_port_ == 0 || !network::is_connected())
+      return;
+    this->net_sock_ = socket::socket_ip_loop_monitored(SOCK_DGRAM, IPPROTO_IP);
+    struct sockaddr_storage sa;
+    const socklen_t sl = socket::set_sockaddr_any((struct sockaddr *) &sa, sizeof(sa), this->net_port_);
+    if (!this->net_sock_ || this->net_sock_->setblocking(false) != 0 || sl == 0 ||
+        this->net_sock_->bind((struct sockaddr *) &sa, sl) != 0) {
+      ESP_LOGE(TAG, "Network input: cannot open UDP port %u", this->net_port_);
+      this->net_sock_.reset();
+      this->net_failed_ = true;
+      return;
+    }
+    ESP_LOGI(TAG, "Network input: UDP port %u, %u bytes per packet", this->net_port_, (unsigned) this->seq_.size() * 3);
+  }
+  const size_t want = this->seq_.size() * 3;
+  static uint8_t buf[256 * 3 + 1];
+  bool fresh = false;
+  for (int i = 0; i < 8; i++) {  // only the newest waiting packet counts
+    const ssize_t len = this->net_sock_->read(buf, sizeof(buf));
+    if (len <= 0)
+      break;
+    if ((size_t) len != want)
+      continue;
+    if (!this->net_active_ && (uint32_t) (now - this->net_last_ms_) < 400 && this->net_last_ms_ != 0) {
+      this->net_active_ = true;
+      this->fading_ = false;
+      ESP_LOGI(TAG, "Network input: active");
+    }
+    this->net_last_ms_ = now ? now : 1;
+    fresh = true;
+    for (size_t k = 0; k < want; k++)
+      this->target_[k] = (float) buf[k] * this->video_brightness_;
+  }
+  if (this->net_active_ && fresh) {
+    this->present_(micros(), is_scene_cut(this->target_prev_.data(), this->target_.data(), this->seq_.size(), this->cut_sens_));
+  } else if (this->net_active_ && (uint32_t) (now - this->net_last_ms_) >= 1000) {
+    this->net_active_ = false;
+    ESP_LOGI(TAG, "Network input: stopped");
+    this->picture_lost_();
+  }
+}
+#endif
 
 // Raz na sekunde, PO wyslaniu klatki na tasme (wydruk na UART trwa i opoznialby te klatke).
 void SyncBox::log_stats_() {
@@ -1780,6 +1973,10 @@ void SyncBox::log_stats_() {}
 void SyncBox::log_sections_line_() {}
 bool SyncBox::inner_range_(uint8_t, uint8_t &, uint8_t &, uint8_t &, uint8_t &) const { return false; }
 void SyncBox::update_ranges_() {}
+void SyncBox::section_colors_(bool) {}
+void SyncBox::present_(uint32_t, bool) {}
+void SyncBox::picture_lost_() {}
+void SyncBox::fade_tick_(uint32_t) {}
 #endif
 
 // ------------------------------------------------------------- SyncBoxLight

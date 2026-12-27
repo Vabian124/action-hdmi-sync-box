@@ -22,7 +22,7 @@
 | Sceny (DP 25/52) | efekty ESPHome na liście `effects` |
 | Kolor statyczny i malowanie sekcji (DP 24/51/61) | zwykłe `light.turn_on` oraz `light.addressable_set` z HA |
 | Minutnik (DP 26) | `number` "Minutnik wyłączenia" |
-| Przycisk P26 | krótko = włącz/wyłącz, 3 s = reset ustawień |
+| Przycisk P26 | krótko = włącz/wyłącz, 10 s = reset ustawień |
 | Tryb muzyczny z mikrofonu P20 | jeszcze nie (wymaga osobnego próbkowania ADC) |
 | Łączenie świateł / satelity (multicast do innych lamp Tuya) | `satellites:` - wysyłka E1.31 (sACN) do świateł w sieci; `text_sensor` "Kolor średni" dla zwykłych żarówek przez HA |
 | Pamięć trybu po zaniku zasilania | efekt światła jest odtwarzany przez ESPHome razem ze stanem światła |
